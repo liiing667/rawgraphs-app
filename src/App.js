@@ -2,8 +2,9 @@ import React, { useState, useCallback, useMemo, useEffect, useRef } from 'react'
 import {
   getOptionsConfig,
   getDefaultOptionsValues,
-  deserializeProject,
+  getTypeName,
 } from '@rawgraphs/rawgraphs-core'
+import { deserializeProjectChecked } from './projectValidation'
 import HeaderItems from './HeaderItems'
 import Header from './components/Header'
 import Section from './components/Section'
@@ -46,23 +47,7 @@ function App() {
   const charts = useMemo(() => baseCharts.concat(customCharts), [customCharts])
 
   const dataLoader = useDataLoader()
-  const {
-    userInput,
-    userData,
-    userDataType,
-    parseError,
-    unstackedData,
-    unstackedColumns,
-    data,
-    separator,
-    thousandsSeparator,
-    decimalsSeparator,
-    locale,
-    stackDimension,
-    dataSource,
-    loading,
-    hydrateFromSavedProject,
-  } = dataLoader
+  const { data, loading, hydrateFromSavedProject } = dataLoader
 
   /* From here on, we deal with viz state */
   const [currentChart, setCurrentChart] = useState(charts[0])
@@ -88,6 +73,42 @@ function App() {
     }
   }, [])
 
+  /*
+   * Mapping invalidation report for a pending data replacement.
+   * Computed separately from the other replace issues (missing columns, type
+   * changes): for each chart dimension we list the mapped fields that would
+   * disappear from the new data or whose new type is no longer accepted by
+   * the dimension.
+   */
+  const replaceMappingImpact = useMemo(() => {
+    const plan = dataLoader.replaceRequiresConfirmation
+    if (!plan || !currentChart) {
+      return null
+    }
+    const newDataTypes = plan.newDataTypes || {}
+    const impacts = []
+    currentChart.dimensions.forEach((dimension) => {
+      const mappedColumns = get(mapping, [dimension.id, 'value'], []) || []
+      const missing = mappedColumns.filter((col) => !(col in newDataTypes))
+      const invalidType = mappedColumns.filter(
+        (col) =>
+          col in newDataTypes &&
+          dimension.validTypes?.length > 0 &&
+          !dimension.validTypes.includes(getTypeName(newDataTypes[col]))
+      )
+      if (missing.length > 0 || invalidType.length > 0) {
+        impacts.push({
+          dimensionId: dimension.id,
+          dimensionName: dimension.name || dimension.id,
+          required: Boolean(dimension.required),
+          missing,
+          invalidType,
+        })
+      }
+    })
+    return impacts
+  }, [dataLoader.replaceRequiresConfirmation, currentChart, mapping])
+
   // NOTE: When we run the import we want to use the "last"
   // version of importProject callback
   const lasImportProjectRef = useRef()
@@ -107,7 +128,7 @@ function App() {
       .then((r) => (r.ok ? r.text() : Promise.reject(r)))
       .then(
         (projectStr) => {
-          const project = deserializeProject(projectStr, baseCharts)
+          const project = deserializeProjectChecked(projectStr, baseCharts)
           const lastImportProject = lasImportProjectRef.current
           if (lastImportProject) {
             lastImportProject(project, true)
@@ -171,20 +192,15 @@ function App() {
 
   const exportProject = useCallback(async () => {
     const customChart = await exportCustomChart(currentChart)
+    /*
+     * While a data replacement is pending confirmation, the loader holds
+     * candidate data that does not match the current chart. Export the last
+     * confirmed state instead, so the saved project stays consistent.
+     */
+    const exportState = dataLoader.getExportState()
     return serializeProject({
-      userInput,
-      userData,
-      userDataType,
-      parseError,
-      unstackedData,
-      unstackedColumns,
+      ...exportState,
       data,
-      separator,
-      thousandsSeparator,
-      decimalsSeparator,
-      locale,
-      stackDimension,
-      dataSource,
       currentChart,
       mapping,
       visualOptions,
@@ -193,20 +209,9 @@ function App() {
   }, [
     currentChart,
     data,
-    dataSource,
-    decimalsSeparator,
-    locale,
+    dataLoader,
     mapping,
-    parseError,
-    separator,
-    stackDimension,
-    thousandsSeparator,
-    userData,
-    userDataType,
-    userInput,
     visualOptions,
-    unstackedColumns,
-    unstackedData,
     exportCustomChart,
   ])
 
@@ -267,7 +272,11 @@ function App() {
       />
       <div className="app-sections">
         <Section title={`1. Load your data`} loading={loading}>
-          <DataLoader {...dataLoader} hydrateFromProject={importProject} />
+          <DataLoader
+            {...dataLoader}
+            hydrateFromProject={importProject}
+            replaceMappingImpact={replaceMappingImpact}
+          />
         </Section>
         {data && (
           <Section title="2. Choose a chart">

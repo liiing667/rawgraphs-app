@@ -3,8 +3,8 @@ import { Button } from 'react-bootstrap'
 import { useDropzone } from 'react-dropzone'
 import classNames from 'classnames'
 import S from './LoadProject.module.scss'
-import { deserializeProject } from '@rawgraphs/rawgraphs-core'
 import charts from '../../../charts'
+import { deserializeProjectChecked } from '../../../projectValidation'
 
 
 export default function LoadProject({ onProjectSelected, setLoadingError }) {
@@ -13,7 +13,7 @@ export default function LoadProject({ onProjectSelected, setLoadingError }) {
       const reader = new FileReader()
       reader.addEventListener('load', (e) => {
         try {
-          const project = deserializeProject(e.target.result, charts)
+          const project = deserializeProjectChecked(e.target.result, charts)
           setLoadingError(null)
           onProjectSelected(project)
         } catch (e) {

@@ -61,6 +61,7 @@ function DataLoader({
   cancelDataReplace,
   commitDataReplace,
   replaceRequiresConfirmation,
+  replaceMappingImpact,
   hydrateFromProject,
 }) {
   const [loadingError, setLoadingError] = useState()
@@ -425,9 +426,10 @@ function DataLoader({
       </Row>
       {replaceRequiresConfirmation && (
         <DataMismatchModal
-          replaceRequiresConfirmation={replaceRequiresConfirmation}
-          commitDataReplace={commitDataReplace}
-          cancelDataReplace={cancelDataReplace}
+          replacePlan={replaceRequiresConfirmation}
+          mappingImpact={replaceMappingImpact}
+          onCommit={commitDataReplace}
+          onCancel={cancelDataReplace}
         />
       )}
     </>
