@@ -126,8 +126,8 @@ function App() {
         setMapping({})
         clearLocalMapping()
       } else {
-        const prevCols = prevColumnNames.join('.')
-        const currentCols = columnNames.join('.')
+        const prevCols = JSON.stringify(prevColumnNames)
+        const currentCols = JSON.stringify(columnNames)
         if (prevCols !== currentCols) {
           setMapping({})
           clearLocalMapping()
@@ -145,6 +145,8 @@ function App() {
         (c) => c.metadata.id === currentChart.metadata.id
       )
       if (!currentCustom) {
+        setMapping({})
+        clearLocalMapping()
         setCurrentChart(baseCharts[0])
         return
       }
@@ -152,10 +154,12 @@ function App() {
         currentCustom.rawCustomChart.source !==
         currentChart.rawCustomChart.source
       ) {
+        setMapping({})
+        clearLocalMapping()
         setCurrentChart(currentCustom)
       }
     }
-  }, [customCharts, currentChart])
+  }, [clearLocalMapping, customCharts, currentChart])
 
   const handleChartChange = useCallback(
     (nextChart) => {
@@ -235,6 +239,7 @@ function App() {
       hydrateFromSavedProject(project)
       setCurrentChart(nextCurrentChart)
       setMapping(project.mapping)
+      clearLocalMapping()
       // adding "annotations" for color scale:
       // we annotate the incoming options values (complex ones such as color scales)
       // to le the ui know they are coming from a loaded project
@@ -248,7 +253,7 @@ function App() {
       })
       setVisualOptions(project.visualOptions)
     },
-    [hydrateFromSavedProject, importCustomChartFromProject]
+    [hydrateFromSavedProject, importCustomChartFromProject, clearLocalMapping]
   )
 
   const [isModalCustomChartOpen, setModalCustomChartOpen] = useState(false)

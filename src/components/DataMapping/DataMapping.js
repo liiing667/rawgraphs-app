@@ -1,5 +1,6 @@
 import React, {
   useCallback,
+  useEffect,
   useImperativeHandle,
   useState,
 } from 'react'
@@ -9,86 +10,25 @@ import { HTML5Backend } from 'react-dnd-html5-backend'
 import { DndProvider } from 'react-dnd'
 import ColumnCard from './ColumnCard'
 import ChartDimensionCard from './ChartDimensionCard'
-import get from 'lodash/get'
 import uniqueId from 'lodash/uniqueId'
-import arrayInsert from 'array-insert'
-import { getDefaultDimensionAggregation } from '@rawgraphs/rawgraphs-core'
+import { handleReplaceLocalMapping } from './mappingUtils'
 
-function removeIndex(mapping, i) {
-  let nextConfig
-  if (mapping.config) {
-    nextConfig = {
-      ...mapping.config,
-      aggregation: mapping.config.aggregation.filter((col, j) => j !== i),
-    }
-  }
-
-  return {
-    ...mapping,
-    ids: mapping.ids.filter((col, j) => j !== i),
-    value: mapping.value.filter((col, j) => j !== i),
-    config: nextConfig,
-  }
-}
-
-function arrayReplace(arr, i, value) {
-  return arr.map((item, j) => (j === i ? value : item))
-}
-
-function handleReplaceLocalMapping(
-  nextId,
-  prev,
-  fromDimension,
-  toDimension,
-  fromIndex,
-  toIndex,
-  dimensions,
-  dataTypes,
-  multiple = false
-) {
-  const removedItem = {}
-  removedItem.aggregation =
-    prev[fromDimension]?.config?.aggregation?.[fromIndex]
-  removedItem.value = prev[fromDimension].value[fromIndex]
-
-  let moveFn = multiple ? arrayInsert : arrayReplace
-
-  const prevToMapping = prev[toDimension] || {}
-  const toDimensionMapping = {
-    ...prevToMapping,
-    ids: moveFn(prevToMapping.ids ?? [], toIndex, nextId),
-    value: moveFn(prevToMapping.value ?? [], toIndex, removedItem.value),
-  }
-
-  const dimension = dimensions[toDimension]
-  if (dimensions.aggregation) {
-    let newAggregation
-    if (removedItem.aggregation) {
-      newAggregation = removedItem.aggregation
-    } else {
-      newAggregation = getDefaultDimensionAggregation(
-        dimension,
-        dataTypes[removedItem.value]
-      )
-    }
-    toDimensionMapping.config = {
-      aggregation: moveFn(
-        get(prevToMapping, 'config.aggregation', []),
-        toIndex,
-        newAggregation
-      ),
-    }
-  }
-  const obj = {
-    ...prev,
-    [fromDimension]: removeIndex(prev[fromDimension], fromIndex),
-    [toDimension]: toDimensionMapping,
-  }
-  return obj
-}
+export { handleReplaceLocalMapping }
 
 function DataMapping({ dataTypes, dimensions, mapping, setMapping }, ref) {
   const [localMappding, setLocalMapping] = useState(mapping)
+  const [draggingId, setDraggingId] = useState(null)
+
+  /*
+   * The local copy only exists to preview a drag before it is committed.
+   * Whenever the authoritative mapping changes (chart switch, project load,
+   * column set change after stacking/unstacking), it must be discarded so an
+   * old mapping can never be rendered against a new set of columns.
+   */
+  useEffect(() => {
+    setLocalMapping(mapping)
+    setDraggingId(null)
+  }, [mapping, dataTypes, dimensions])
 
   const updateMapping = useCallback(
     (dimension, mappingConf, isLocal) => {
@@ -98,7 +38,7 @@ function DataMapping({ dataTypes, dimensions, mapping, setMapping }, ref) {
         [dimension]: mappingConf,
       }))
       if (!isLocal) {
-        // Gloab mapping
+        // Global mapping
         setMapping((prev) => ({
           ...prev,
           [dimension]: mappingConf,
@@ -108,7 +48,14 @@ function DataMapping({ dataTypes, dimensions, mapping, setMapping }, ref) {
     [setMapping]
   )
   const replaceDimension = useCallback(
-    (fromDimension, toDimension, fromIndex, toIndex, multiple = false) => {
+    (
+      fromDimension,
+      toDimension,
+      fromIndex,
+      toIndex,
+      multiple = false,
+      fromItemId
+    ) => {
       const nextId = uniqueId()
       if (multiple) {
         setDraggingId(nextId)
@@ -123,7 +70,8 @@ function DataMapping({ dataTypes, dimensions, mapping, setMapping }, ref) {
           toIndex,
           dimensions,
           dataTypes,
-          multiple
+          multiple,
+          fromItemId
         )
       })
       if (!multiple) {
@@ -136,15 +84,15 @@ function DataMapping({ dataTypes, dimensions, mapping, setMapping }, ref) {
             fromIndex,
             toIndex,
             dimensions,
-            dataTypes
+            dataTypes,
+            false,
+            fromItemId
           )
         })
       }
     },
     [dataTypes, dimensions, setMapping]
   )
-
-  const [draggingId, setDraggingId] = useState(null)
 
   const rollbackLocalMapping = useCallback(() => {
     setLocalMapping(mapping)
@@ -166,6 +114,7 @@ function DataMapping({ dataTypes, dimensions, mapping, setMapping }, ref) {
   useImperativeHandle(ref, () => ({
     clearLocalMapping: () => {
       setLocalMapping({})
+      setDraggingId(null)
     },
   }))
 
@@ -198,7 +147,6 @@ function DataMapping({ dataTypes, dimensions, mapping, setMapping }, ref) {
                   key={d.id}
                   dimension={d}
                   dataTypes={dataTypes}
-                  // mapping={mapping[d.id] || {}}
                   mapping={localMappding[d.id] || {}}
                   setMapping={(mappingConf, isLocal = false) =>
                     updateMapping(d.id, mappingConf, isLocal)

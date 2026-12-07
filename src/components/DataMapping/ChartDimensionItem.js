@@ -107,7 +107,14 @@ export default function ChartDimensionItem({
         if (monitor.getItemType() === 'column') {
           onChangeDimension(index, item.id)
         } else {
-          replaceDimension(item.dimensionId, dimension.id, item.index, index)
+          replaceDimension(
+            item.dimensionId,
+            dimension.id,
+            item.index,
+            index,
+            false,
+            item.renderId
+          )
         }
       }
     },
@@ -115,7 +122,7 @@ export default function ChartDimensionItem({
 
   const [{ isDragging }, drag] = useDrag({
     type: 'card',
-    item: { index, id: columnId, dimensionId: dimension.id },
+    item: { index, id: columnId, dimensionId: dimension.id, renderId: id },
     collect: (monitor) => ({
       isDragging: monitor.isDragging(),
     }),
