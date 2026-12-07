@@ -72,6 +72,7 @@ function App() {
     return getDefaultOptionsValues(options)
   })
   const [rawViz, setRawViz] = useState(null)
+  const [previewStatus, setPreviewStatus] = useState({ state: 'idle' })
   const [mappingLoading, setMappingLoading] = useState(false)
   const dataMappingRef = useRef(null)
 
@@ -165,9 +166,14 @@ function App() {
       const options = getOptionsConfig(nextChart?.visualOptions)
       setVisualOptions(getDefaultOptionsValues(options))
       setRawViz(null)
+      setPreviewStatus({ state: 'pending', stage: 'chart' })
     },
     [clearLocalMapping]
   )
+
+  const handlePreviewStatus = useCallback((nextStatus) => {
+    setPreviewStatus(nextStatus)
+  }, [])
 
   const exportProject = useCallback(async () => {
     const customChart = await exportCustomChart(currentChart)
@@ -309,12 +315,17 @@ function App() {
               setVisualOptions={setVisualOptions}
               setRawViz={setRawViz}
               setMappingLoading={setMappingLoading}
+              onPreviewStatus={handlePreviewStatus}
             />
           </Section>
         )}
-        {data && currentChart && rawViz && (
+        {data && currentChart && (
           <Section title="5. Export">
-            <Exporter rawViz={rawViz} exportProject={exportProject} />
+            <Exporter
+              rawViz={rawViz}
+              exportProject={exportProject}
+              previewStatus={previewStatus}
+            />
           </Section>
         )}
         <Footer />

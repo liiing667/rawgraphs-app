@@ -1,6 +1,6 @@
 import { parseDataset } from '@rawgraphs/rawgraphs-core'
 import { difference, get } from 'lodash'
-import { useCallback, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { DefaultSeparator, localeList, WEBWORKER_ACTIVE } from '../constants'
 import { parseDatasetInWorker } from '../worker'
 import {
@@ -51,18 +51,47 @@ export default function useDataLoader() {
   /* Misc */
   const [loading, setLoading] = useState(false)
   const [mode, setMode] = useState(DATA_LOADER_MODE.DIRECT)
-  const [
-    replaceRequiresConfirmation,
-    setReplaceRequiresConfirmation,
-  ] = useState(undefined)
+  const [replaceRequiresConfirmation, setReplaceRequiresConfirmation] =
+    useState(undefined)
 
   /* Unpacking */
   const columnsTypes = unstackedColumns ?? data?.dataTypes
 
+  /*
+   * Dataset parsing is asynchronous and can finish out of order when the
+   * user quickly replaces one dataset with another. Every parse gets a
+   * sequence number; only the newest one is allowed to publish `data`.
+   * Loading is reference-counted so a stale parse finishing late cannot turn
+   * off the spinner while the current parse is still running.
+   */
+  const dataJobRef = useRef(0)
+  const loadingJobsRef = useRef(0)
+
+  const beginLoadingJob = useCallback(() => {
+    loadingJobsRef.current += 1
+    setLoading(true)
+  }, [])
+
+  const endLoadingJob = useCallback(() => {
+    loadingJobsRef.current = Math.max(0, loadingJobsRef.current - 1)
+    if (loadingJobsRef.current === 0) {
+      setLoading(false)
+    }
+  }, [])
+
+  const beginDataJob = useCallback(() => {
+    dataJobRef.current += 1
+    return dataJobRef.current
+  }, [])
+
+  const isCurrentDataJob = useCallback((jobId) => {
+    return dataJobRef.current === jobId
+  }, [])
+
   //wrapper for async parse via web worker
   const parseDatasetAsyncAndSetData = useCallback(
     (data, dataTypes, parsingOptions) => {
-      setLoading(true)
+      beginLoadingJob()
       return parseDatasetInWorker(data, dataTypes, {
         ...parsingOptions,
         dateLocale: get(localeList, parsingOptions.locale),
@@ -74,15 +103,15 @@ export default function useDataLoader() {
           console.log('eee', err)
         })
         .finally(() => {
-          setLoading(false)
+          endLoadingJob()
         })
     },
-    [setLoading]
+    [beginLoadingJob, endLoadingJob]
   )
 
   const parseDatasetSyncAndSetData = useCallback(
     (data, dataTypes, parsingOptions) => {
-      setLoading(true)
+      beginLoadingJob()
       return new Promise((resolve, reject) => {
         try {
           const resultData = parseDataset(data, dataTypes, {
@@ -93,11 +122,11 @@ export default function useDataLoader() {
         } catch (e) {
           reject(e)
         } finally {
-          setLoading(false)
+          endLoadingJob()
         }
       })
     },
-    [setLoading]
+    [beginLoadingJob, endLoadingJob]
   )
 
   const parseDatasetAuto = useCallback(
@@ -112,14 +141,23 @@ export default function useDataLoader() {
 
   const parseDatasetAndSetData = useCallback(
     (data, dataTypes, parsingOptions) => {
-      return parseDatasetAuto(data, dataTypes, parsingOptions).then((data) =>
-        setData(data)
+      const jobId = beginDataJob()
+      return parseDatasetAuto(data, dataTypes, parsingOptions).then(
+        (nextData) => {
+          // A failed or superseded parse must not clear the last valid data
+          // set: the user keeps a usable, editable dataset either way.
+          if (isCurrentDataJob(jobId) && nextData) {
+            setData(nextData)
+          }
+          return nextData
+        }
       )
     },
-    [parseDatasetAuto]
+    [beginDataJob, isCurrentDataJob, parseDatasetAuto]
   )
 
   const reset = useCallback(() => {
+    dataJobRef.current += 1
     setData(null)
     setUserData(null)
     setUserDataType(null)
@@ -169,11 +207,16 @@ export default function useDataLoader() {
 
   const handleReplacingData = useCallback(
     (userData) => {
+      const jobId = beginDataJob()
+      const stillCurrent = () => isCurrentDataJob(jobId)
       parseDatasetAuto(userData, undefined, {
         locale,
         decimal: decimalsSeparator,
         group: thousandsSeparator,
       }).then((newDataInferred) => {
+        if (!stillCurrent() || !newDataInferred) {
+          return
+        }
         if (newDataInferred.errors.length > 0) {
           // Parsing resulted in errors, cannot replace data safely!
           __cache.replacedData = newDataInferred
@@ -197,6 +240,9 @@ export default function useDataLoader() {
               decimal: decimalsSeparator,
               group: thousandsSeparator,
             }).then((newData) => {
+              if (!stillCurrent() || !newData) {
+                return
+              }
               if (newData.errors.length > 0) {
                 // There was some error in type coercing, data cannot be replaced safely
                 __cache.replacedData = newDataInferred
@@ -210,7 +256,12 @@ export default function useDataLoader() {
                     locale,
                     decimal: decimalsSeparator,
                     group: thousandsSeparator,
-                  }).then(data => setData(data))
+                  }).then((stackedParsed) => {
+                    if (!stillCurrent() || !stackedParsed) {
+                      return
+                    }
+                    setData(stackedParsed)
+                  })
                 } else {
                   setData(newData)
                 }
@@ -226,6 +277,8 @@ export default function useDataLoader() {
       decimalsSeparator,
       locale,
       parseDatasetAuto,
+      beginDataJob,
+      isCurrentDataJob,
       stackDimension,
       thousandsSeparator,
     ]
@@ -270,7 +323,7 @@ export default function useDataLoader() {
     setDataSource(source)
     setUserDataType(dataType)
     setParserError(error)
-    if (extra && typeof extra === "object" && "separator" in extra) {
+    if (extra && typeof extra === 'object' && 'separator' in extra) {
       setSeparator(extra.separator)
     }
     // Data parsed ok set parent data
@@ -290,7 +343,7 @@ export default function useDataLoader() {
     (data, path) => {
       const normalized = normalizeJsonArray(data)
       setUserData(normalized)
-      setDataSource({...dataSource, jsonPath: path })
+      setDataSource({ ...dataSource, jsonPath: path })
       handleNewUserData(normalized)
     },
     [dataSource, handleNewUserData]
@@ -340,7 +393,6 @@ export default function useDataLoader() {
     setParserError(error)
     if (dataType !== 'json' && !error) {
       setUserData(parsedUserData)
-      setLoading(true)
       parseDatasetAndSetData(parsedUserData, undefined, {
         locale,
         decimal: newDecimalSeparator,

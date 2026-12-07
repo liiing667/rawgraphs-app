@@ -31,6 +31,9 @@ const obj = {
       return vizData
     } catch (err) {
       console.error(err)
+      // Propagate the failure back to the UI. Returning undefined used to
+      // look like a successful (empty) mapping and hid the actual error.
+      throw err
     }
   },
 }
