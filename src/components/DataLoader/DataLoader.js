@@ -30,6 +30,74 @@ import DataMismatchModal from './DataMismatchModal'
 const SparqlFetch = lazy(() => import('./loaders/SparqlFetch'))
 import { tsvFormat } from 'd3-dsv'
 import { CopyToClipboardButton } from '../CopyToClipboardButton'
+import {
+  countEmptyCells,
+  getErrorColumn,
+  getErrorMessage,
+  summarizeCellErrors,
+} from '../../hooks/useDataLoaderUtils/dataModel'
+
+function ErrorLocationButton({ error, onLocate }) {
+  const column = getErrorColumn(error)
+  return (
+    <button
+      type="button"
+      className="btn btn-link p-0 mr-2 align-baseline"
+      onClick={() => onLocate(error)}
+      data-testid={`locate-error-row-${error.row + 1}-column-${column}`}
+    >
+      row {error.row + 1}
+      {column ? (
+        <>
+          {' '}
+          at column <span className="font-weight-bold">{column}</span>
+        </>
+      ) : null}
+    </button>
+  )
+}
+
+function ParseErrorSummary({ errors, onLocate }) {
+  const summary = summarizeCellErrors(errors)
+  const visibleErrors = errors.slice(0, 4)
+  return (
+    <div className="data-parse-error-summary">
+      <div>
+        Ops, please check{' '}
+        <span className="font-weight-bold">{summary.count}</span>{' '}
+        {summary.count === 1 ? 'cell' : 'cells'} in{' '}
+        <span className="font-weight-bold">{summary.rowCount}</span>{' '}
+        {summary.rowCount === 1 ? 'row' : 'rows'}. Empty cells are treated as
+        legitimate null values, not errors.
+      </div>
+      <ul className="mb-2 mt-1 pl-4">
+        {visibleErrors.map((error, index) => {
+          const column = getErrorColumn(error)
+          return (
+            <li key={`${error.row}-${column}-${index}`}>
+              <ErrorLocationButton error={error} onLocate={onLocate} />
+              <span>{getErrorMessage(error, column)}</span>
+            </li>
+          )
+        })}
+      </ul>
+      {errors.length > visibleErrors.length && (
+        <div className="mb-2">
+          {errors.length - visibleErrors.length} more error(s) are highlighted
+          in the table.
+        </div>
+      )}
+      <button
+        type="button"
+        className="btn btn-sm btn-outline-primary"
+        onClick={() => onLocate(errors[0])}
+        data-testid="locate-first-error"
+      >
+        Locate and edit first error cell
+      </button>
+    </div>
+  )
+}
 
 function DataLoader({
   userInput,
@@ -49,6 +117,8 @@ function DataLoader({
   stackDimension,
   dataSource,
   data,
+  parseResult,
+  parseFailure,
   loading,
   coerceTypes,
   loadSample,
@@ -65,6 +135,42 @@ function DataLoader({
 }) {
   const [loadingError, setLoadingError] = useState()
   const [initialOptionState, setInitialOptionState] = useState(null)
+  const [locateRequest, setLocateRequest] = useState(null)
+
+  // The grid always shows the newest attempt. `data` remains the last clean
+  // chart-ready result and is what App.js uses for preview/mapping/export.
+  const activeParse = parseResult ?? data
+  const parseErrors = get(activeParse, 'errors', []) || []
+  const emptyCellCount = userData
+    ? countEmptyCells(userData, Object.keys(get(activeParse, 'dataTypes', {})))
+    : 0
+
+  const locateError = useCallback(
+    (error) => {
+      const target = error || parseErrors[0]
+      if (!target) {
+        return
+      }
+      const column = getErrorColumn(target)
+      if (!column) {
+        return
+      }
+      setLocateRequest({
+        row: target.row,
+        column,
+        nonce: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      })
+    },
+    [parseErrors]
+  )
+
+  const locateCellError = useCallback((row, column) => {
+    setLocateRequest({
+      row,
+      column,
+      nonce: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    })
+  }, [])
 
   const options = [
     {
@@ -168,15 +274,17 @@ function DataLoader({
   const selectedOption = options[optionIndex]
 
   let mainContent
-  if (userData && data) {
+  if (userData && activeParse) {
     mainContent = (
       <DataGrid
         userDataset={userData}
-        dataset={data.dataset}
-        errors={data.errors}
-        dataTypes={data.dataTypes}
+        dataset={activeParse.dataset}
+        errors={activeParse.errors}
+        dataTypes={activeParse.dataTypes}
         coerceTypes={coerceTypes}
         onDataUpdate={handleInlineEdit}
+        locateRequest={locateRequest}
+        onLocateError={locateCellError}
       />
     )
   } else if (userDataType === 'json' && userData === null) {
@@ -206,44 +314,6 @@ function DataLoader({
           </a>*/}
         </p>
       </>
-    )
-  }
-
-  // #TODO: memoize/move to component?
-  function parsingErrors(data) {
-    const errors = get(data, 'errors', [])
-    const successRows = data.dataset.length - errors.length
-    const row = errors[0].row + 1
-    const column = Object.keys(errors[0].error)[0]
-    return (
-      <span>
-        Ops, please check <span className="font-weight-bold">row {row}</span> at
-        column <span className="font-weight-bold">{column}</span>.{' '}
-        {errors.length === 2 && (
-          <>
-            {' '}
-            There's another issue at row{' '}
-            <span className="font-weight-bold">{errors[1].row + 1}</span>.{' '}
-          </>
-        )}
-        {errors.length > 2 && (
-          <>
-            {' '}
-            There are issues in{' '}
-            <span className="font-weight-bold">{errors.length - 1}</span> more
-            rows.{' '}
-          </>
-        )}
-        {successRows > 0 && (
-          <>
-            The remaining{' '}
-            <span className="font-weight-bold">
-              {successRows} row{successRows > 1 && <>s</>}
-            </span>{' '}
-            look{successRows === 1 && <>s</>} fine.
-          </>
-        )}
-      </span>
     )
   }
 
@@ -339,7 +409,9 @@ function DataLoader({
               setThousandsSeparator={setThousandsSeparator}
               decimalsSeparator={decimalsSeparator}
               setDecimalsSeparator={setDecimalsSeparator}
-              dimensions={data ? unstackedColumns || data.dataTypes : []}
+              dimensions={
+                activeParse ? unstackedColumns || activeParse.dataTypes : []
+              }
               stackDimension={stackDimension}
               setStackDimension={handleStackOperation}
               userDataType={userDataType}
@@ -378,20 +450,39 @@ function DataLoader({
             <Col className="h-100">
               {mainContent}
 
-              {data && !parseError && get(data, 'errors', []).length === 0 && (
+              {activeParse && !parseError && parseErrors.length === 0 && (
                 <WarningMessage
                   variant="success"
                   message={
                     <span>
                       <span className="font-weight-bold">
-                        {data.dataset.length} rows
+                        {activeParse.dataset.length} rows
                       </span>{' '}
                       (
-                      {data.dataset.length * Object.keys(data.dataTypes).length}{' '}
+                      {activeParse.dataset.length *
+                        Object.keys(activeParse.dataTypes).length}{' '}
                       cells) have been successfully parsed, now you can choose a
                       chart!
+                      {emptyCellCount > 0 && (
+                        <>
+                          {' '}
+                          <span className="font-weight-bold">
+                            {emptyCellCount} empty{' '}
+                            {emptyCellCount === 1 ? 'cell is' : 'cells are'}
+                          </span>{' '}
+                          preserved as null.
+                        </>
+                      )}
                     </span>
                   }
+                  action={copyToClipboardButton}
+                />
+              )}
+
+              {parseFailure && (
+                <WarningMessage
+                  variant="danger"
+                  message={parseFailure.message}
                   action={copyToClipboardButton}
                 />
               )}
@@ -404,10 +495,15 @@ function DataLoader({
                 />
               )}
 
-              {get(data, 'errors', []).length > 0 && (
+              {parseErrors.length > 0 && (
                 <WarningMessage
                   variant="warning"
-                  message={parsingErrors(data)}
+                  message={
+                    <ParseErrorSummary
+                      errors={parseErrors}
+                      onLocate={locateError}
+                    />
+                  }
                   action={copyToClipboardButton}
                 />
               )}

@@ -1,6 +1,6 @@
 import { parseDataset } from '@rawgraphs/rawgraphs-core'
 import { difference, get } from 'lodash'
-import { useCallback, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { DefaultSeparator, localeList, WEBWORKER_ACTIVE } from '../constants'
 import { parseDatasetInWorker } from '../worker'
 import {
@@ -8,6 +8,7 @@ import {
   parseAndCheckData,
 } from './useDataLoaderUtils/parser'
 import { stackData } from './useDataLoaderUtils/stack'
+import { hasBlockingParseErrors } from './useDataLoaderUtils/dataModel'
 
 export const DATA_LOADER_MODE = {
   DIRECT: 'direct',
@@ -43,7 +44,17 @@ export default function useDataLoader() {
   const [stackDimension, setStackDimension] = useState()
 
   /* Third stage: data ready to become a chart */
+  /*
+   * `data` is the last accepted, chart-ready parse result. A newer edit or
+   * option change may produce validation errors; in that case we keep the
+   * previous `data` so the chart preview and mapping remain usable while the
+   * grid shows the candidate errors. `parseResult` always holds the newest
+   * stage-3 attempt used by the editable table and error markers.
+   */
   const [data, setData] = useState(null)
+  const [parseResult, setParseResult] = useState(null)
+  const [parseFailure, setParseFailure] = useState(null)
+  const parseRequestIdRef = useRef(0)
 
   /* Stack operations */
   const [unstackedData, unstackedColumns] = unstackedInfo
@@ -51,10 +62,8 @@ export default function useDataLoader() {
   /* Misc */
   const [loading, setLoading] = useState(false)
   const [mode, setMode] = useState(DATA_LOADER_MODE.DIRECT)
-  const [
-    replaceRequiresConfirmation,
-    setReplaceRequiresConfirmation,
-  ] = useState(undefined)
+  const [replaceRequiresConfirmation, setReplaceRequiresConfirmation] =
+    useState(undefined)
 
   /* Unpacking */
   const columnsTypes = unstackedColumns ?? data?.dataTypes
@@ -111,16 +120,50 @@ export default function useDataLoader() {
   )
 
   const parseDatasetAndSetData = useCallback(
-    (data, dataTypes, parsingOptions) => {
-      return parseDatasetAuto(data, dataTypes, parsingOptions).then((data) =>
-        setData(data)
-      )
+    async (rows, dataTypes, parsingOptions) => {
+      const requestId = (parseRequestIdRef.current += 1)
+      setLoading(true)
+      setParseFailure(null)
+      try {
+        const result = await parseDatasetAuto(rows, dataTypes, parsingOptions)
+        if (requestId !== parseRequestIdRef.current) {
+          return result ?? null
+        }
+        if (!result) {
+          throw new Error('The data parser did not return a dataset.')
+        }
+
+        setParseResult(result)
+
+        // Cell-level coercion errors are reported on the grid, but they do not
+        // replace the last known-good chart. Empty strings are represented as
+        // null by raw-core and are not included in `result.errors`.
+        if (!hasBlockingParseErrors(result)) {
+          setData(result)
+        }
+        return result
+      } catch (error) {
+        if (requestId !== parseRequestIdRef.current) {
+          return null
+        }
+        setParseFailure({
+          message: error?.message || 'The dataset could not be parsed.',
+        })
+        return null
+      } finally {
+        if (requestId === parseRequestIdRef.current) {
+          setLoading(false)
+        }
+      }
     },
     [parseDatasetAuto]
   )
 
   const reset = useCallback(() => {
     setData(null)
+    setParseResult(null)
+    setParseFailure(null)
+    parseRequestIdRef.current += 1
     setUserData(null)
     setUserDataType(null)
     setUserInput('')
@@ -158,6 +201,9 @@ export default function useDataLoader() {
       setUserData(userData)
       setParserError(parseError)
       setUnstackedInfo([unstackedData, unstackedColumns])
+      parseRequestIdRef.current += 1
+      setParseResult(null)
+      setParseFailure(null)
       parseDatasetAndSetData(userData, dataTypes, {
         thousandsSeparator,
         decimalsSeparator,
@@ -177,6 +223,7 @@ export default function useDataLoader() {
         if (newDataInferred.errors.length > 0) {
           // Parsing resulted in errors, cannot replace data safely!
           __cache.replacedData = newDataInferred
+          setParseResult(newDataInferred)
           setReplaceRequiresConfirmation('parse-error')
         } else {
           const oldColNames = Object.keys(columnsTypes)
@@ -186,6 +233,7 @@ export default function useDataLoader() {
             // There is at least one column missing in the new dataset
             // Replace cannot be safe
             __cache.replacedData = newDataInferred
+            setParseResult(newDataInferred)
             setReplaceRequiresConfirmation('missing-column:' + missingCols[0])
           } else {
             const nextDataTypes = {
@@ -200,6 +248,7 @@ export default function useDataLoader() {
               if (newData.errors.length > 0) {
                 // There was some error in type coercing, data cannot be replaced safely
                 __cache.replacedData = newDataInferred
+                setParseResult(newDataInferred)
                 setReplaceRequiresConfirmation('type-mismatch')
               } else {
                 if (stackDimension) {
@@ -210,9 +259,19 @@ export default function useDataLoader() {
                     locale,
                     decimal: decimalsSeparator,
                     group: thousandsSeparator,
-                  }).then(data => setData(data))
+                  }).then((stackedResult) => {
+                    setParseResult(stackedResult)
+                    if (
+                      stackedResult &&
+                      (!stackedResult.errors ||
+                        stackedResult.errors.length === 0)
+                    ) {
+                      setData(stackedResult)
+                    }
+                  })
                 } else {
                   setData(newData)
+                  setParseResult(newData)
                 }
               }
             })
@@ -270,7 +329,7 @@ export default function useDataLoader() {
     setDataSource(source)
     setUserDataType(dataType)
     setParserError(error)
-    if (extra && typeof extra === "object" && "separator" in extra) {
+    if (extra && typeof extra === 'object' && 'separator' in extra) {
       setSeparator(extra.separator)
     }
     // Data parsed ok set parent data
@@ -290,7 +349,7 @@ export default function useDataLoader() {
     (data, path) => {
       const normalized = normalizeJsonArray(data)
       setUserData(normalized)
-      setDataSource({...dataSource, jsonPath: path })
+      setDataSource({ ...dataSource, jsonPath: path })
       handleNewUserData(normalized)
     },
     [dataSource, handleNewUserData]
@@ -320,52 +379,46 @@ export default function useDataLoader() {
   }
 
   function handleChangeLocale(newLocale) {
-    if (!data) {
+    // Re-interpret the editable stage-2 text rows. Never pass `data.dataset`:
+    // that is the previous stage-3 result and may already contain numbers or
+    // Date objects. Using it here would parse typed values a second time and
+    // erase the distinction between original text and inferred values.
+    const currentTypes = parseResult?.dataTypes ?? data?.dataTypes
+    setLocale(newLocale)
+    if (!userData) {
       return
     }
-    parseDatasetAndSetData(data.dataset, data.dataTypes, {
+    parseDatasetAndSetData(userData, currentTypes, {
       locale: newLocale,
       decimal: decimalsSeparator,
       group: thousandsSeparator,
     })
-    setLocale(newLocale)
   }
 
   function handleChangeDecimalSeparator(newDecimalSeparator) {
-    const [dataType, parsedUserData, error] = parseAndCheckData(userInput, {
-      separator,
-    })
     setDecimalsSeparator(newDecimalSeparator)
-    setUserDataType(dataType)
-    setParserError(error)
-    if (dataType !== 'json' && !error) {
-      setUserData(parsedUserData)
-      setLoading(true)
-      parseDatasetAndSetData(parsedUserData, undefined, {
-        locale,
-        decimal: newDecimalSeparator,
-        group: thousandsSeparator,
-      })
-      //setData(parseDataset(parsedUserData, undefined, {locale, decimal: newDecimalSeparator, group:thousandsSeparator}));
+    if (!userData) {
+      return
     }
+    const currentTypes = parseResult?.dataTypes ?? data?.dataTypes
+    parseDatasetAndSetData(userData, currentTypes, {
+      locale,
+      decimal: newDecimalSeparator,
+      group: thousandsSeparator,
+    })
   }
 
   function handleChangeThousandsSeparator(newThousandsSeparator) {
-    const [dataType, parsedUserData, error] = parseAndCheckData(userInput, {
-      separator,
-    })
     setThousandsSeparator(newThousandsSeparator)
-    setUserDataType(dataType)
-    setParserError(error)
-    if (dataType !== 'json' && !error) {
-      setUserData(parsedUserData)
-      parseDatasetAndSetData(parsedUserData, undefined, {
-        locale,
-        decimal: decimalsSeparator,
-        group: newThousandsSeparator,
-      })
-      // setData(parseDataset(parsedUserData, undefined, {locale, decimal: decimalsSeparator, group:newThousandsSeparator}));
+    if (!userData) {
+      return
     }
+    const currentTypes = parseResult?.dataTypes ?? data?.dataTypes
+    parseDatasetAndSetData(userData, currentTypes, {
+      locale,
+      decimal: decimalsSeparator,
+      group: newThousandsSeparator,
+    })
   }
 
   /*
@@ -398,19 +451,21 @@ export default function useDataLoader() {
 
   function handleInlineEdit(newDataset) {
     setUserData(newDataset)
-    parseDatasetAndSetData(newDataset, data.dataTypes, {
+    // Use the newest working schema (including a just-selected type that may
+    // currently be failing), not the last committed chart schema.
+    const currentTypes = parseResult?.dataTypes ?? data?.dataTypes
+    parseDatasetAndSetData(newDataset, currentTypes, {
       locale,
       decimal: decimalsSeparator,
       group: thousandsSeparator,
     })
-    // setData(parseDataset(newDataset, data.dataTypes, {locale}))
   }
 
   function handleStackOperation(column) {
     setStackDimension(column)
     if (column !== null) {
       if (unstackedData === null) {
-        setUnstackedInfo([userData, data.dataTypes])
+        setUnstackedInfo([userData, parseResult?.dataTypes ?? data?.dataTypes])
       }
       const stackedData = stackData(unstackedData || userData, column)
       setUserData(stackedData)
@@ -437,11 +492,12 @@ export default function useDataLoader() {
     __cache.userDataType = userDataType
     __cache.dataSource = dataSource
     __cache.userData = userData
+    __cache.parseResult = parseResult
     setUserInput(null)
     setUserDataType(null)
     setDataSource(null)
     setUserData(null)
-  }, [dataSource, userData, userDataType, userInput])
+  }, [dataSource, parseResult, userData, userDataType, userInput])
 
   const cancelDataReplace = useCallback(() => {
     setReplaceRequiresConfirmation(false)
@@ -450,11 +506,23 @@ export default function useDataLoader() {
     setUserDataType(__cache.userDataType)
     setDataSource(__cache.dataSource)
     setUserData(__cache.userData)
+    // Restore the grid attempt that matched the snapshot. The accepted chart
+    // `data` was never replaced by a failed candidate.
+    setParseResult(__cache.parseResult ?? null)
+    setParseFailure(null)
   }, [])
 
   const commitDataReplace = useCallback(() => {
     setReplaceRequiresConfirmation(false)
-    setData(__cache.replacedData)
+    const candidateData = __cache.replacedData
+    setParseResult(candidateData)
+    // An explicitly accepted replacement with cell coercion errors still shows
+    // the candidate grid for repair, but the chart keeps the last clean result.
+    if (!hasBlockingParseErrors(candidateData)) {
+      setData(candidateData)
+    }
+    setParseFailure(null)
+    setMode(DATA_LOADER_MODE.DIRECT)
     setParserError(null)
     setStackDimension(null)
     setUnstackedInfo([null, null])
@@ -479,6 +547,8 @@ export default function useDataLoader() {
     stackDimension,
     dataSource,
     data,
+    parseResult,
+    parseFailure,
     loading,
     coerceTypes,
     loadSample,

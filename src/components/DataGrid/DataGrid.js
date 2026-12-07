@@ -1,10 +1,17 @@
-import React, { useMemo, useRef, useState, useCallback, useLayoutEffect } from 'react'
+import React, {
+  useMemo,
+  useRef,
+  useState,
+  useCallback,
+  useLayoutEffect,
+  useEffect,
+} from 'react'
 import ReactDataGrid from 'react-data-grid'
 import { Overlay, OverlayTrigger } from 'react-bootstrap'
 import classNames from 'classnames'
 import { getTypeName, dateFormats } from '@rawgraphs/rawgraphs-core'
 import S from './DataGrid.module.scss'
-import { keyBy, get, isEqual } from 'lodash'
+import { get, isEqual } from 'lodash'
 import {
   dataTypeIcons,
   DateIcon,
@@ -14,6 +21,18 @@ import {
 import { BsFillCaretRightFill } from 'react-icons/bs'
 
 const DATE_FORMATS = Object.keys(dateFormats)
+
+function getDateSortTime(value) {
+  if (value === null || value === undefined) {
+    return 0
+  }
+  if (value instanceof Date) {
+    return value.getTime()
+  }
+  const valueOf = typeof value.valueOf === 'function' ? value.valueOf() : value
+  const time = Number(valueOf)
+  return Number.isFinite(time) ? time : 0
+}
 
 const DateFormatSelector = React.forwardRef(
   ({ currentFormat, onChange, className, ...props }, ref) => {
@@ -166,7 +185,7 @@ function DataTypeSelector({
                     {'Date'}
                     {currentType === 'date' && (
                       <span className={S['date-format-preview']}>
-                        {' (' + (currentTypeComplete.dateFormat) + ')  '}
+                        {' (' + currentTypeComplete.dateFormat + ')  '}
                       </span>
                     )}
                   </div>
@@ -230,12 +249,121 @@ export default function DataGrid({
   dataTypes,
   coerceTypes,
   onDataUpdate,
+  locateRequest,
+  onLocateError,
 }) {
   const [[sortColumn, sortDirection], setSort] = useState(['id', 'NONE'])
 
-  const keyedErrors = useMemo(() => keyBy(errors, 'row'), [errors])
+  // Multiple cells in one row can fail. Merge their column error maps instead
+  // of letting lodash keyBy keep only the last entry for that row.
+  const errorsByRow = useMemo(() => {
+    const map = {}
+    ;(errors || []).forEach((errorEntry) => {
+      if (!Number.isInteger(errorEntry?.row)) {
+        return
+      }
+      map[errorEntry.row] = {
+        ...(map[errorEntry.row] || {}),
+        ...(errorEntry.error || {}),
+      }
+    })
+    return map
+  }, [errors])
 
   const containerEl = useRef()
+
+  const focusErrorCell = useCallback(
+    (rowIndex, columnKey) => {
+      const root = containerEl.current
+      if (!root) {
+        return () => {}
+      }
+      const columnIndex = Object.keys(dataTypes || {}).indexOf(columnKey)
+      let attempts = 0
+      const findScrollContainer = () => {
+        const candidates = [
+          root.querySelector('.rdg-viewport'),
+          root.querySelector('.rdg'),
+          ...Array.from(root.querySelectorAll('*')),
+        ]
+        return candidates.find((element) => {
+          if (!element || element === root) return false
+          const style = window.getComputedStyle(element)
+          return (
+            element.scrollHeight > element.clientHeight + 4 &&
+            /(auto|scroll)/.test(style.overflowY)
+          )
+        })
+      }
+      const scrollContainer = findScrollContainer()
+      if (scrollContainer) {
+        scrollContainer.scrollTop = Math.max(0, rowIndex * 96 - 220)
+      }
+      const timer = window.setInterval(() => {
+        attempts += 1
+        const rowElement =
+          root.querySelector(
+            `[data-row-index="${rowIndex}"], [aria-rowindex="${rowIndex + 1}"]`
+          ) || root.querySelectorAll('.rdg-row')[rowIndex]
+        const rowCells = Array.from(
+          rowElement?.querySelectorAll('.rdg-cell') || []
+        )
+        let cellElement = rowCells.find(
+          (cell) =>
+            cell.getAttribute('data-column-key') === columnKey ||
+            cell.getAttribute('data-key') === columnKey
+        )
+        if (!cellElement && columnIndex >= 0) {
+          // The first column is the frozen row-number column.
+          cellElement = rowCells[columnIndex + 1]
+        }
+        if (cellElement) {
+          window.clearInterval(timer)
+          cellElement.scrollIntoView({
+            behavior: 'smooth',
+            block: 'center',
+            inline: 'center',
+          })
+          cellElement.classList.add('rawgraphs-error-focus')
+          window.setTimeout(() => {
+            cellElement.classList.remove('rawgraphs-error-focus')
+          }, 2400)
+          // RDG enters edit mode on double click. Dispatch it after the
+          // virtualized cell has been scrolled into the rendered viewport.
+          cellElement.dispatchEvent(
+            new MouseEvent('dblclick', {
+              bubbles: true,
+              cancelable: true,
+              view: window,
+            })
+          )
+          window.setTimeout(() => {
+            const editor = cellElement.querySelector('input,textarea')
+            if (editor) {
+              editor.focus()
+              if (typeof editor.select === 'function') {
+                editor.select()
+              }
+            }
+          }, 90)
+        } else if (attempts > 24) {
+          window.clearInterval(timer)
+        }
+      }, 50)
+      return () => window.clearInterval(timer)
+    },
+    [dataTypes]
+  )
+
+  useEffect(() => {
+    if (!locateRequest) {
+      return undefined
+    }
+    // Original row indices are stable when sorting is disabled. The error
+    // summary uses the parser's zero-based row index.
+    setSort(['_id', 'NONE'])
+    return focusErrorCell(locateRequest.row, locateRequest.column)
+  }, [locateRequest, focusErrorCell])
 
   // Measured after layout settles (and re-measured on resize), rather than
   // read from the ref during render: a mid-render read can race the
@@ -259,8 +387,11 @@ export default function DataGrid({
   const idColumnWidth =
     24 + 8 * (Math.floor(Math.log10(userDataset.length)) + 1)
 
-  const equalDinstribution = (containerWidth - idColumnWidth - 1) / Object.keys(dataTypes).length
-  const columnWidth = equalDinstribution ? Math.max(equalDinstribution, 170) : 170;
+  const equalDinstribution =
+    (containerWidth - idColumnWidth - 1) / Object.keys(dataTypes).length
+  const columnWidth = equalDinstribution
+    ? Math.max(equalDinstribution, 170)
+    : 170
 
   const columns = useMemo(() => {
     if (!userDataset || !dataTypes) {
@@ -283,12 +414,38 @@ export default function DataGrid({
         headerRenderer: HeaderRenderer,
         editable: true,
         formatter: ({ row }) => {
+          const cellError = row?._errors?.[k]
+          const cellText =
+            row[k] === null || row[k] === undefined ? '' : String(row[k])
+          const errorText =
+            typeof cellError === 'string'
+              ? cellError
+              : cellError && typeof cellError === 'object'
+              ? JSON.stringify(cellError)
+              : 'This value cannot be interpreted with the selected type.'
           return (
             <div
-              className={classNames({ [S['has-error']]: row?._errors?.[k] })}
+              className={classNames(S['cell-text'], {
+                [S['has-error']]: Boolean(cellError),
+              })}
+              data-testid={`data-cell-${row._id}-${k}`}
+              data-error={cellError ? 'true' : undefined}
+              title={cellError ? `${k}: ${errorText} (click to fix)` : cellText}
+              onClick={
+                cellError
+                  ? (event) => {
+                      event.stopPropagation()
+                      onLocateError && onLocateError(row._id - 1, k)
+                    }
+                  : undefined
+              }
             >
-              {row[k]?.toString()}
-              {/* {row[k]} */}
+              <span className={S['cell-text-value']}>{cellText}</span>
+              {cellError ? (
+                <span className={S['error-badge']} aria-hidden="true">
+                  !
+                </span>
+              ) : null}
             </div>
           )
         },
@@ -297,7 +454,7 @@ export default function DataGrid({
           coerceTypes({ ...dataTypes, [k]: nextType }),
         sortable: true,
         resizable: true,
-        width: columnWidth
+        width: columnWidth,
       })),
     ]
   }, [
@@ -308,6 +465,7 @@ export default function DataGrid({
     columnWidth,
     sortColumn,
     sortDirection,
+    onLocateError,
   ])
 
   const sortedDataset = useMemo(() => {
@@ -316,7 +474,7 @@ export default function DataGrid({
       ...item,
       _id: i + 1, // Give items some id to populate left-most column
       _stage3: dataset[i], // The dataset parsed by raw lib basing on data types is needed for sorting!
-      _errors: keyedErrors[i]?.error, // Inject errors to format cells with parsing errors
+      _errors: errorsByRow[i], // Inject per-column errors to format cells
     }))
     if (sortDirection === 'NONE') return datasetWithIds
 
@@ -327,12 +485,11 @@ export default function DataGrid({
         (a, b) => a._stage3[sortColumn] - b._stage3[sortColumn]
       )
     } else if (sortColumnType === 'date') {
-      datasetWithIds =
-        datasetWithIds.sort(
-          (a, b) =>
-            a._stage3[sortColumn]?.valueOf() ??
-            0 - b._stage3[sortColumn]?.valueOf()
-        ) ?? 0
+      datasetWithIds = datasetWithIds.sort(
+        (a, b) =>
+          getDateSortTime(a._stage3[sortColumn]) -
+          getDateSortTime(b._stage3[sortColumn])
+      )
     } else {
       datasetWithIds = datasetWithIds.sort((a, b) =>
         a._stage3[sortColumn]
@@ -342,7 +499,7 @@ export default function DataGrid({
     }
 
     return sortDirection === 'DESC' ? datasetWithIds.reverse() : datasetWithIds
-  }, [userDataset, sortDirection, dataTypes, sortColumn, dataset, keyedErrors])
+  }, [userDataset, sortDirection, dataTypes, sortColumn, dataset, errorsByRow])
 
   const handleSort = useCallback((columnKey, direction) => {
     setSort([columnKey, direction])
@@ -354,21 +511,28 @@ export default function DataGrid({
         minColumnWidth={idColumnWidth}
         columns={columns}
         rows={sortedDataset}
-        rowHeight={48}
+        rowHeight={96}
         sortColumn={sortColumn}
         sortDirection={sortDirection}
         onSort={handleSort}
         height={432}
-        onColumnResize={() => {
-          
-        }}
+        onColumnResize={() => {}}
         onRowsUpdate={(update) => {
           if (update.action === 'CELL_UPDATE') {
-            const newDataset = [...userDataset]
-            newDataset[update.fromRow] = {
-              ...newDataset[update.fromRow],
-              [update.cellKey]: update.updated[update.cellKey],
-            }
+            // RDG reports the visual row index. With sorting active that can
+            // differ from the original dataset index; the injected `_id` is
+            // the stable 1-based original row number.
+            const originalIndex = Number.isInteger(update.updated?._id)
+              ? update.updated._id - 1
+              : update.fromRow
+            const newDataset = userDataset.map((item, index) =>
+              index === originalIndex
+                ? {
+                    ...item,
+                    [update.cellKey]: update.updated[update.cellKey],
+                  }
+                : item
+            )
             onDataUpdate && onDataUpdate(newDataset)
           }
         }}

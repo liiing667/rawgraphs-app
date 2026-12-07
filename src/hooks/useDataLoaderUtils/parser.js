@@ -1,25 +1,28 @@
 import { dsvFormat } from 'd3'
 import { DefaultSeparator, separatorsList } from '../../constants'
+import { normalizeDelimitedText } from './csvText'
+
+export { normalizeDelimitedText }
 
 function JsonParser(dataString) {
   //Removing white lines (useful when pasting from sheets, ecc)
   const trimmedDataString = dataString
     .trim()
     .replace(/^(?=\n)$|^\s*|\s*$|\n\n+/gm, '')
-  
+
   return [JSON.parse(trimmedDataString), {}]
 }
 
 function CsvParser(dataString, opts) {
-  //Removing white lines (useful when pasting from sheets, ecc)
-  const trimmedDataString = dataString
-    .trim()
-    .replace(/^(?=\n)$|^\s*|\s*$|\n\n+/gm, '')
-  
+  // Only remove truly empty physical lines outside quotes. Do not use a
+  // line-oriented whitespace trim here: it would delete indentation inside
+  // quoted multi-line cells and silently change the original text.
+  const normalizedDataString = normalizeDelimitedText(dataString)
+
   // Use the separator the user gives me, if any
   if (opts.separator) {
     return [
-      dsvFormat(opts.separator).parse(trimmedDataString),
+      dsvFormat(opts.separator).parse(normalizedDataString),
       {
         separator: opts.separator,
       },
@@ -34,7 +37,7 @@ function CsvParser(dataString, opts) {
       .replace(/\\t/g, '\t')
     try {
       const parser = dsvFormat(separator)
-      const parsed = parser.parse(trimmedDataString)
+      const parsed = parser.parse(normalizedDataString)
       if (
         (parsed.length > 0 && Object.keys(parsed[0]).length > 1) ||
         separator === DefaultSeparator
@@ -51,13 +54,13 @@ function CsvParser(dataString, opts) {
   return [candidates[0].parsed, { separator: candidates[0].separator }]
 }
 
-export const SparqlMarker = Symbol("RawgraphsSparqlMarker")
+export const SparqlMarker = Symbol('RawgraphsSparqlMarker')
 
 function SparqlParser(data, opts) {
   if (data[SparqlMarker] === true) {
     return [data, {}]
-  } 
-  throw new Error("Not a sparql result")
+  }
+  throw new Error('Not a sparql result')
 }
 
 const PARSERS = [
