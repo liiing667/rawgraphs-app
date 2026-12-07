@@ -78,6 +78,20 @@ function ChartSelector({
                   <h4 className="mb-2">{currentChart.metadata.category}</h4>
                 </Card.Subtitle>
                 <Card.Text>{currentChart.metadata.description}</Card.Text>
+                {currentChart.rawCustomChart && (
+                  <div
+                    className="small text-muted mb-2"
+                    title={currentChart.rawCustomChart.source}
+                    data-testid="current-custom-source"
+                  >
+                    <div className="text-truncate">
+                      Source: {currentChart.rawCustomChart.source}
+                    </div>
+                    <div className="text-truncate" data-testid="current-custom-version">
+                      Version: {currentChart.rawCustomChart.version || 'unknown'}
+                    </div>
+                  </div>
+                )}
                 <Card.Link
                   className={classNames({
                     [styles.disabled]: !currentChart.metadata.code,
@@ -152,6 +166,21 @@ function ChartSelector({
                             >
                               {d.rawCustomChart.source}
                             </small>
+                              {d.rawCustomChart.version && (
+                                <small
+                                  className="text-muted"
+                                  style={{
+                                    maxWidth: '100%',
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    display: 'block',
+                                    whiteSpace: 'nowrap',
+                                  }}
+                                  data-testid="chart-card-version"
+                                >
+                                  {d.rawCustomChart.version}
+                                </small>
+                              )}
                           </div>
                         )}
                       </Card.Title>

@@ -25,6 +25,22 @@ import isPlainObject from 'lodash/isPlainObject'
 import CookieConsent from 'react-cookie-consent'
 import CustomChartLoader from './components/CustomChartLoader'
 import CustomChartWarnModal from './components/CustomChartWarnModal'
+import WarningMessage from './components/WarningMessage'
+import { isUserAbortError } from './customCharts/sourceModel'
+
+function mergeProjectCustomChart(currentChart, projectCustomChart) {
+  if (!currentChart?.rawCustomChart || !projectCustomChart || typeof projectCustomChart !== 'object') {
+    return currentChart
+  }
+  return {
+    ...currentChart,
+    rawCustomChart: {
+      ...currentChart.rawCustomChart,
+      ...projectCustomChart,
+      source: projectCustomChart.source || currentChart.rawCustomChart.source,
+    },
+  }
+}
 
 // #TODO: i18n
 
@@ -32,18 +48,31 @@ function App() {
   const [
     customCharts,
     {
-      toConfirmCustomChart,
-      confirmCustomChartLoad,
-      abortCustomChartLoad,
+      activeCustomChartRequest,
+      requests: customChartRequests,
+      confirmCustomChartRequest,
+      abortCustomChartRequest,
+      retryCustomChartRequest,
+      dismissCustomChartRequest,
       uploadCustomCharts,
       loadCustomChartsFromUrl,
       loadCustomChartsFromNpm,
       importCustomChartFromProject,
       removeCustomChart,
       exportCustomChart,
+      sourceStates,
+      retryCustomChartSource,
+      repairCustomChartFile,
+      removeCustomChartSource,
     },
   ] = useSafeCustomCharts()
   const charts = useMemo(() => baseCharts.concat(customCharts), [customCharts])
+  const [projectRestoreNotice, setProjectRestoreNotice] = useState(null)
+  const [isModalCustomChartOpen, setModalCustomChartOpen] = useState(false)
+  const toggleModalCustomChart = useCallback(
+    () => setModalCustomChartOpen((open) => !open),
+    []
+  )
 
   const dataLoader = useDataLoader()
   const {
@@ -214,24 +243,53 @@ function App() {
   const importProject = useCallback(
     async (project, fromUrl) => {
       let nextCurrentChart
-      if (project.currentChart.rawCustomChart) {
+      const projectCustomChart =
+        project.customChart || project.currentChart?.customChart || null
+      const projectChart = project.currentChart.rawCustomChart
+        ? mergeProjectCustomChart(project.currentChart, projectCustomChart)
+        : project.currentChart
+
+      if (projectChart.rawCustomChart) {
         try {
           nextCurrentChart = await importCustomChartFromProject(
-            project.currentChart
+            projectChart,
+            projectCustomChart
           )
         } catch (err) {
-          if (err.isAbortByUser) {
+          if (isUserAbortError(err)) {
             if (fromUrl) {
               // NOTE: clean the url when the user abort loading custom js
               window.history.replaceState(null, null, '/')
             }
             return
           }
-          throw err
+          console.error('Unable to restore project custom chart', err)
+          setProjectRestoreNotice({
+            message:
+              err?.message ||
+              'The custom chart package for this project could not be restored.',
+            source: projectChart.rawCustomChart.source || null,
+            chartId: projectChart.metadata?.id || null,
+            code: err?.code || null,
+          })
+          // The project data is still usable. Keep the failed source in the
+          // per-source trace/registry and fall back to a built-in chart until
+          // the package is retried or repaired from Custom chart management.
+          hydrateFromSavedProject(project)
+          setCurrentChart(baseCharts[0])
+          setMapping({})
+          clearLocalMapping()
+          const fallbackOptions = getOptionsConfig(baseCharts[0]?.visualOptions)
+          setVisualOptions(getDefaultOptionsValues(fallbackOptions))
+          setRawViz(null)
+          setModalCustomChartOpen(true)
+          return
         }
       } else {
         nextCurrentChart = project.currentChart
       }
+
+      setProjectRestoreNotice(null)
       hydrateFromSavedProject(project)
       setCurrentChart(nextCurrentChart)
       setMapping(project.mapping)
@@ -248,22 +306,23 @@ function App() {
       })
       setVisualOptions(project.visualOptions)
     },
-    [hydrateFromSavedProject, importCustomChartFromProject]
-  )
-
-  const [isModalCustomChartOpen, setModalCustomChartOpen] = useState(false)
-  const toggleModalCustomChart = useCallback(
-    () => setModalCustomChartOpen((o) => !o),
-    []
+    [
+      clearLocalMapping,
+      hydrateFromSavedProject,
+      importCustomChartFromProject,
+    ]
   )
 
   return (
     <div className="App">
       <Header menuItems={HeaderItems} />
       <CustomChartWarnModal
-        toConfirmCustomChart={toConfirmCustomChart}
-        confirmCustomChartLoad={confirmCustomChartLoad}
-        abortCustomChartLoad={abortCustomChartLoad}
+        request={activeCustomChartRequest}
+        requests={customChartRequests}
+        onConfirm={confirmCustomChartRequest}
+        onAbort={abortCustomChartRequest}
+        onRetry={retryCustomChartRequest}
+        onDismiss={dismissCustomChartRequest}
       />
       <div className="app-sections">
         <Section title={`1. Load your data`} loading={loading}>
@@ -271,12 +330,44 @@ function App() {
         </Section>
         {data && (
           <Section title="2. Choose a chart">
+            {projectRestoreNotice && (
+              <WarningMessage
+                variant="danger"
+                message={
+                  <span>
+                    <strong>Custom chart not restored: </strong>
+                    {projectRestoreNotice.message}
+                    {projectRestoreNotice.source ? (
+                      <span className="d-block custom-chart-notice-source">
+                        Source: {projectRestoreNotice.source}
+                      </span>
+                    ) : null}
+                  </span>
+                }
+                action={
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={toggleModalCustomChart}
+                  >
+                    Manage packages
+                  </button>
+                }
+              />
+            )}
             <CustomChartLoader
               isOpen={isModalCustomChartOpen}
               onClose={toggleModalCustomChart}
               loadCustomChartsFromNpm={loadCustomChartsFromNpm}
               loadCustomChartsFromUrl={loadCustomChartsFromUrl}
               uploadCustomCharts={uploadCustomCharts}
+              sourceStates={sourceStates}
+              requests={customChartRequests}
+              retryCustomChartSource={retryCustomChartSource}
+              repairCustomChartFile={repairCustomChartFile}
+              removeCustomChartSource={removeCustomChartSource}
+              retryCustomChartRequest={retryCustomChartRequest}
+              dismissCustomChartRequest={dismissCustomChartRequest}
             />
             <ChartSelector
               onAddChartClick={toggleModalCustomChart}
